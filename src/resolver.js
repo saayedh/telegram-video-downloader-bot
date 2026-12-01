@@ -351,35 +351,27 @@ export async function resolveMedia(url, env = {}) {
     const videoId = extractYoutubeId(url);
     if (!videoId) return { ok: false, error: "نتوانستم Video ID را از لینک استخراج کنم." };
 
-    // 1️⃣ Cobalt
+    // 1️⃣ YouTube InnerTube (مستقیم از IP ورکر — بدون خطای 530/403 واسطه‌ها)
+    const yt = await tryYoutubeEmbed(videoId);
+    if (yt?.ok) {
+      return { ...yt, needsWorkerProxy: true };
+    }
+
+    // 2️⃣ Cobalt
     const cobalt = await tryCobalt(url, env);
     if (cobalt?.ok) return cobalt;
 
-    // 2️⃣ Invidious
+    // 3️⃣ Invidious
     const inv = await tryInvidious(videoId);
-    if (inv?.ok && !inv.needsProxy) return inv;
-
-    // 3️⃣ Piped
-    const piped = await tryPiped(videoId);
-    if (piped?.ok && !piped.needsProxy) return piped;
-
-    // 4️⃣ YouTube InnerTube (direct API)
-    const yt = await tryYoutubeEmbed(videoId);
-    // InnerTube URL ها نیاز به proxy دارن
-
-    // 5️⃣ اگه لینک مستقیم Google داریم ولی تلگرام نمیتونه → proxy flag
-    const directResult = inv || piped || yt;
-    if (directResult?.ok) {
-      // Worker باید stream proxy بزنه
-      return {
-        ...directResult,
-        needsWorkerProxy: true
-      };
+    if (inv?.ok) {
+      return { ...inv, needsWorkerProxy: inv.needsProxy || false };
     }
 
-    // همه fail شدن — Invidious proxy URL امتحان کن
-    const invProxy = await tryInvidious(videoId);
-    if (invProxy?.ok) return invProxy;
+    // 4️⃣ Piped
+    const piped = await tryPiped(videoId);
+    if (piped?.ok) {
+      return { ...piped, needsWorkerProxy: piped.needsProxy || false };
+    }
 
     return { ok: false, error: "⚠️ متأسفانه هیچ‌کدام از موتورها نتوانستند این ویدیو را دانلود کنند.\n\nدلایل احتمالی:\n• ویدیو خصوصی یا محدود سنی است\n• ویدیو در منطقه شما محدود شده\n• سرورها موقتاً در دسترس نیستند" };
   }
@@ -448,9 +440,41 @@ export async function resolveMedia(url, env = {}) {
   }
 
   // ══════════════════════════════════════════════════════
-  // DDInstagram — اینستاگرام
+  // Instagram Embed Extractor (مستقیم از خود اینستاگرام)
   // ══════════════════════════════════════════════════════
   if (host.includes("instagram.com")) {
+    try {
+      const cleanPath = u.pathname.endsWith("/") ? u.pathname : `${u.pathname}/`;
+      const embedUrl = `https://www.instagram.com${cleanPath}embed/`;
+      const r = await fetch(embedUrl, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          "Accept": "text/html,application/xhtml+xml",
+          "Accept-Language": "en-US,en;q=0.9"
+        },
+        signal: AbortSignal.timeout(10000)
+      });
+      if (r.ok) {
+        const html = await r.text();
+        // الگوی video_url در JSON اسکیپ‌شده داخل صفحه embed
+        const match = html.match(/video_url\\?":\\?"(https:[^"\\]+(?:\\.[^"\\]+)*)\\?"/) ||
+                      html.match(/"video_url":"(https:[^"]+)"/);
+        if (match && match[1]) {
+          const directUrl = match[1]
+            .replace(/\\\\\//g, "/")
+            .replace(/\\\//g, "/")
+            .replace(/\\u0026/g, "&")
+            .replace(/&amp;/g, "&");
+          return {
+            ok: true,
+            type: "video",
+            source: "instagram-embed",
+            directUrl
+          };
+        }
+      }
+    } catch { /* ادامه به fallback */ }
+
     try {
       const ddUrl = `https://d.ddinstagram.com${u.pathname}${u.search}`;
       const r = await fetch(ddUrl, {
@@ -468,8 +492,8 @@ export async function resolveMedia(url, env = {}) {
     } catch { /* ادامه */ }
 
     return {
-      ok: true, type: "video", source: "ddinstagram-proxy",
-      directUrl: `https://d.ddinstagram.com${u.pathname}${u.search}`
+      ok: false,
+      error: "نتوانستم ویدیوی اینستاگرام را استخراج کنم. مطمئن شوید پیج عمومی (Public) است."
     };
   }
 

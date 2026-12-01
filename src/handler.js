@@ -188,6 +188,33 @@ export async function handleUpdate(update, env) {
   const resolved = await resolveMedia(socialUrl, env);
 
   if (!resolved.ok) {
+    // اگر روی Cloudflare نشد و GH_PAT تنظیم شده بود، بفرست به GitHub Actions
+    if (env.GH_PAT) {
+      await tg(token, "editMessageText", {
+        chat_id: chatId,
+        message_id: waitMsg.result?.message_id,
+        text: "⏳ <i>در حال دانلود از سرور پشتیبان (حدود ۲۰ تا ۳۰ ثانیه زمان می‌برد)...</i>",
+        parse_mode: "HTML"
+      });
+      const ghRes = await fetch("https://api.github.com/repos/saayedh/telegram-video-downloader-bot/dispatches", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${env.GH_PAT}`,
+          "Accept": "application/vnd.github+json",
+          "User-Agent": "SnapiVidBot-Worker"
+        },
+        body: JSON.stringify({
+          event_type: "download",
+          client_payload: {
+            url: socialUrl,
+            chat_id: chatId,
+            message_id: waitMsg.result?.message_id || ""
+          }
+        })
+      });
+      if (ghRes.ok || ghRes.status === 204) return;
+    }
+
     await tg(token, "editMessageText", {
       chat_id: chatId,
       message_id: waitMsg.result?.message_id,
