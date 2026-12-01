@@ -19,42 +19,65 @@ jobs:
           VIDEO_URL: ${{ github.event.client_payload.url }}
           CHAT_ID: ${{ github.event.client_payload.chat_id }}
           WAIT_MSG_ID: ${{ github.event.client_payload.message_id }}
+          AUDIO_ONLY: ${{ github.event.client_payload.audio_only }}
         run: |
           mkdir -p /tmp/dl
-          if ! yt-dlp \
-            --no-playlist \
-            -f "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best" \
-            --merge-output-format mp4 \
-            --max-filesize 49M \
-            -o "/tmp/dl/video.%(ext)s" \
-            "$VIDEO_URL"; then
-            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -d chat_id="${CHAT_ID}" \
-              -d text="❌ متأسفانه دانلود این ویدیو با خطا مواجه شد یا حجم آن بیشتر از ۴۹ مگابایت است."
-            exit 0
-          fi
 
-          FILE=$(ls /tmp/dl/* | head -n1)
-          if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
-            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -d chat_id="${CHAT_ID}" \
-              -d text="❌ فایلی برای ارسال پیدا نشد (احتمالاً حجم بیش از ۴۹ مگابایت بوده است)."
-            exit 0
-          fi
+          if [ "$AUDIO_ONLY" = "true" ]; then
+            if ! yt-dlp \
+              --no-playlist \
+              -x --audio-format mp3 --audio-quality 0 \
+              --max-filesize 49M \
+              -o "/tmp/dl/audio.%(ext)s" \
+              "$VIDEO_URL"; then
+              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                -d chat_id="${CHAT_ID}" \
+                -d text="❌ Failed to extract audio / خطا در استخراج فایل صوتی."
+              exit 0
+            fi
 
-          SIZE=$(stat -c%s "$FILE")
-          if [ "$SIZE" -gt 52428800 ]; then
-            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-              -d chat_id="${CHAT_ID}" \
-              -d text="❌ حجم ویدیو بیشتر از ۵۰ مگابایت است و تلگرام اجازه ارسال نمی‌دهد."
-            exit 0
-          fi
+            FILE=$(ls /tmp/dl/* | head -n1)
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendAudio" \
+              -F "chat_id=${CHAT_ID}" \
+              -F "audio=@${FILE}" \
+              -F "caption=🎧 @SnapiVidBot" > /dev/null
+          else
+            # تلاش ۱: کیفیت تا 720p زیر 49MB، در غیر این صورت کاهش خودکار به 480p / 360p
+            if ! yt-dlp \
+              --no-playlist \
+              -f "bestvideo[height<=720][filesize<45M]+bestaudio[filesize<10M]/best[height<=720][filesize<49M]/best[height<=480][filesize<49M]/best[height<=360][filesize<49M]/best[filesize<49M]/best" \
+              --merge-output-format mp4 \
+              --max-filesize 49M \
+              -o "/tmp/dl/video.%(ext)s" \
+              "$VIDEO_URL"; then
+              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                -d chat_id="${CHAT_ID}" \
+                -d text="❌ Download failed or file exceeds 49MB Telegram limit. / دانلود ناموفق یا حجم بیشتر از ۴۹ مگابایت است."
+              exit 0
+            fi
 
-          curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" \
-            -F "chat_id=${CHAT_ID}" \
-            -F "video=@${FILE}" \
-            -F "supports_streaming=true" \
-            -F "caption=✅ دانلود شده با @SnapiVidBot" > /dev/null
+            FILE=$(ls /tmp/dl/* | head -n1)
+            if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
+              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                -d chat_id="${CHAT_ID}" \
+                -d text="❌ File not found (>49MB). / فایل پیدا نشد."
+              exit 0
+            fi
+
+            SIZE=$(stat -c%s "$FILE")
+            if [ "$SIZE" -gt 52428800 ]; then
+              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                -d chat_id="${CHAT_ID}" \
+                -d text="❌ File exceeds Telegram 50MB limit. / حجم فایل بیشتر از ۵۰ مگابایت است."
+              exit 0
+            fi
+
+            curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendVideo" \
+              -F "chat_id=${CHAT_ID}" \
+              -F "video=@${FILE}" \
+              -F "supports_streaming=true" \
+              -F "caption=✅ @SnapiVidBot" > /dev/null
+          fi
 
           if [ -n "$WAIT_MSG_ID" ]; then
             curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" \
