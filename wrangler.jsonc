@@ -1,0 +1,14 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "snapi-vid-bot",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-30",
+  "observability": { "enabled": true },
+  "vars": {
+    "BOT_USERNAME": "SnapiVidBot",
+    "SPONSOR_CHANNEL": "",
+    "VIP_STARS_PRICE": "50",
+    "CHANNEL_USERNAME": "",
+    "COBALT_API_URL": "https://api.cobalt.tools/"
+  }
+}

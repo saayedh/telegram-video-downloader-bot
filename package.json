@@ -1,0 +1,16 @@
+{
+  "name": "video-downloader-bot",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-Storage Telegram Video Downloader Bot — Cloudflare Workers + Telegram Serverless",
+  "scripts": {
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy",
+    "cf:secret:token": "wrangler secret put TELEGRAM_BOT_TOKEN",
+    "tg:login": "npx @tgcloud/cli login",
+    "tg:push": "npx @tgcloud/cli push",
+    "tg:env": "npx @tgcloud/cli env set",
+    "deploy": "tgcloud push"
+  }
+}

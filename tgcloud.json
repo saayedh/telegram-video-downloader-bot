@@ -1,0 +1,8 @@
+{
+  "name": "video-downloader-bot-tgcloud",
+  "runtime": "v8",
+  "entry": "tgcloud/index.js",
+  "handlers": {
+    "update": "onUpdate"
+  }
+}
