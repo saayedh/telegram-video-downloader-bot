@@ -130,6 +130,122 @@ async function checkMembership(botToken, userId, channel) {
 }
 
 /**
+ * اجرای دانلود پس از انتخاب کیفیت یا فرمت (best | 720 | 480 | mp3)
+ */
+async function executeDownload(token, chatId, user, socialUrl, quality, waitMsgId, env, lang) {
+  const t = TEXTS[lang] || TEXTS.fa;
+  const audioOnly = quality === "mp3";
+  const isYt = /youtube\.com|youtu\.be/i.test(socialUrl);
+
+  // برای MP3، یوتیوب، یا کیفیت‌های مشخص (720/480) مستقیم از GitHub Actions (yt-dlp + ffmpeg) استفاده می‌کنیم
+  const useGithubDirect = env.GH_PAT && (audioOnly || isYt || quality === "720" || quality === "480");
+  const resolved = useGithubDirect
+    ? { ok: false, error: "via GitHub Actions" }
+    : await resolveMedia(socialUrl, env);
+
+  const dispatchToGithub = async () => {
+    if (!env.GH_PAT) return false;
+    const statusText = audioOnly
+      ? (lang === "en" ? "🎧 <i>Converting video to MP3 (~15–25s)...</i>" : "🎧 <i>در حال تبدیل ویدیو به فایل صوتی MP3 (حدود ۱۵ تا ۲۵ ثانیه)...</i>")
+      : t.backupDownload;
+
+    if (waitMsgId) {
+      await tg(token, "editMessageText", {
+        chat_id: chatId,
+        message_id: waitMsgId,
+        text: statusText,
+        parse_mode: "HTML"
+      }).catch(() => {});
+    }
+    const ghRes = await fetch("https://api.github.com/repos/saayedh/telegram-video-downloader-bot/dispatches", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${env.GH_PAT}`,
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "SnapiVidBot-Worker"
+      },
+      body: JSON.stringify({
+        event_type: "download",
+        client_payload: {
+          url: socialUrl,
+          chat_id: chatId,
+          message_id: waitMsgId || "",
+          audio_only: audioOnly ? "true" : "false",
+          quality: quality || "best"
+        }
+      })
+    });
+    if (ghRes.ok || ghRes.status === 204) {
+      await trackDownload(env, { user, url: socialUrl, ok: true, via: "github", audioOnly }).catch(() => {});
+      return true;
+    }
+    return false;
+  };
+
+  if (!resolved.ok) {
+    if (await dispatchToGithub()) return;
+
+    await trackDownload(env, { user, url: socialUrl, ok: false, via: "cloudflare", audioOnly, error: resolved.error }).catch(() => {});
+    if (waitMsgId) {
+      await tg(token, "editMessageText", {
+        chat_id: chatId,
+        message_id: waitMsgId,
+        text: `${t.errorPrefix}\n${resolved.error}`,
+        parse_mode: "HTML"
+      });
+    }
+    return;
+  }
+
+  const botUsername = env.BOT_USERNAME ? `@${env.BOT_USERNAME.replace(/^@/, "")}` : "SnapiVidBot";
+  const caption = lang === "en"
+    ? `✅ <b>Downloaded via ${botUsername}</b>`
+    : `✅ <b>دانلود شده با ${botUsername}</b>`;
+  const keyboard = {
+    inline_keyboard: [[
+      { text: t.newDownloadBtn, url: `https://t.me/${(env.BOT_USERNAME || "").replace(/^@/, "")}` }
+    ]]
+  };
+
+  const sendResult = await sendMediaToTelegram(token, chatId, resolved, caption, keyboard);
+
+  if (!sendResult?.ok) {
+    if (await dispatchToGithub()) return;
+
+    await trackDownload(env, {
+      user,
+      url: socialUrl,
+      ok: false,
+      via: "cloudflare",
+      audioOnly,
+      error: sendResult?.error || "Unknown"
+    }).catch(() => {});
+
+    await tg(token, "sendMessage", {
+      chat_id: chatId,
+      text: `${t.errorPrefix} ${sendResult?.error || "Unknown"}`,
+      parse_mode: "HTML"
+    });
+    return;
+  }
+
+  if (waitMsgId) {
+    await tg(token, "deleteMessage", {
+      chat_id: chatId,
+      message_id: waitMsgId
+    }).catch(() => {});
+  }
+
+  await trackDownload(env, {
+    user,
+    url: socialUrl,
+    ok: true,
+    via: "cloudflare",
+    audioOnly
+  }).catch(() => {});
+}
+
+/**
  * پردازش اصلی هر آپدیت تلگرام
  */
 export async function handleUpdate(update, env) {
@@ -149,34 +265,71 @@ export async function handleUpdate(update, env) {
   if (update.callback_query) {
     const cb = update.callback_query;
     const chatId = cb.message?.chat?.id;
+    const lang = detectLang(cb.from);
+    const t = TEXTS[lang];
     await tg(token, "answerCallbackQuery", { callback_query_id: cb.id });
 
     if (cb.data === "lang_fa" || cb.data === "lang_en") {
-      const lang = cb.data === "lang_en" ? "en" : "fa";
-      await sendWelcome(token, chatId, env, lang, cb.message?.message_id);
+      const nextLang = cb.data === "lang_en" ? "en" : "fa";
+      await sendWelcome(token, chatId, env, nextLang, cb.message?.message_id);
       return;
     }
 
-    if (cb.data?.startsWith("buy_vip")) {
-      const isEn = cb.data.endsWith("_en");
-      await tg(token, "sendInvoice", {
-        chat_id: chatId,
-        title: isEn ? "💎 VIP Subscription" : "💎 اشتراک VIP ربات دانلودر",
-        description: isEn
-          ? "Unlimited downloads, no ads, no channel join required!"
-          : "دانلود بدون محدودیت، بدون تبلیغ، بدون نیاز به عضویت در کانال!",
-        payload: `vip_${chatId}_${Date.now()}`,
-        currency: "XTR",
-        prices: [{ label: "VIP", amount: Number(env.VIP_STARS_PRICE || 50) }]
-      });
-    } else if (cb.data === "check_joined") {
-      const lang = detectLang(cb.from);
-      const t = TEXTS[lang];
-      const joined = await checkMembership(token, cb.from.id, env.SPONSOR_CHANNEL);
+    if (cb.data === "check_joined") {
+      const settings = await getSettings(env).catch(() => ({ sponsorChannel: env.SPONSOR_CHANNEL || "" }));
+      const joined = await checkMembership(token, cb.from.id, settings.sponsorChannel);
       await tg(token, "sendMessage", {
         chat_id: chatId,
         text: joined ? t.joinedOk : t.joinedFail
       });
+      return;
+    }
+
+    // ── انتخاب کیفیت یا تبدیل به MP3 ──
+    if (cb.data?.startsWith("dl:")) {
+      const quality = cb.data.slice(3); // best | 720 | 480 | mp3
+      const origText = cb.message?.reply_to_message?.text || "";
+      const socialUrl = extractSocialUrl(origText);
+      if (!socialUrl) {
+        await tg(token, "editMessageText", {
+          chat_id: chatId,
+          message_id: cb.message?.message_id,
+          text: lang === "en" ? "❌ Link expired. Please send the link again." : "❌ لینک پیدا نشد. لطفاً لینک را دوباره بفرستید."
+        });
+        return;
+      }
+
+      // چک مجدد عضویت اسپانسر
+      const settings = await getSettings(env).catch(() => ({ sponsorChannel: env.SPONSOR_CHANNEL || "" }));
+      if (settings.sponsorChannel) {
+        const joined = await checkMembership(token, cb.from.id, settings.sponsorChannel);
+        if (!joined) {
+          const ch = settings.sponsorChannel.replace(/^@/, "");
+          await tg(token, "editMessageText", {
+            chat_id: chatId,
+            message_id: cb.message?.message_id,
+            text: t.needJoin(ch),
+            parse_mode: "HTML",
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: t.channelBtn, url: `https://t.me/${ch}` }],
+                [{ text: "✅ Joined / عضو شدم", callback_data: "check_joined" }]
+              ]
+            }
+          });
+          return;
+        }
+      }
+
+      await tg(token, "editMessageText", {
+        chat_id: chatId,
+        message_id: cb.message?.message_id,
+        text: t.processing,
+        parse_mode: "HTML"
+      }).catch(() => {});
+
+      await executeDownload(token, chatId, cb.from, socialUrl, quality, cb.message?.message_id, env, lang);
+      return;
     }
     return;
   }
@@ -282,112 +435,43 @@ export async function handleUpdate(update, env) {
     }
   }
 
-  // ── پیام «در حال پردازش» ──
-  const waitMsg = await tg(token, "sendMessage", {
+  // ── اگر دستور /mp3 بود مستقیم تبدیل به MP3 کن ──
+  if (audioOnly) {
+    const waitMsg = await tg(token, "sendMessage", {
+      chat_id: chatId,
+      text: t.processing,
+      parse_mode: "HTML",
+      reply_to_message_id: msg.message_id
+    });
+    await executeDownload(token, chatId, msg.from, socialUrl, "mp3", waitMsg.result?.message_id, env, lang);
+    return;
+  }
+
+  // ── نمایش منوی انتخاب کیفیت و تبدیل به MP3 ──
+  const chooseText = lang === "en"
+    ? "🎬 <b>Choose format & quality:</b>\nSelect video quality or convert to MP3 audio:"
+    : "🎬 <b>فرمت و کیفیت مورد نظرت رو انتخاب کن:</b>\nمی‌تونی ویدیو رو با کیفیت دلخواه دانلود کنی یا تبدیل به فایل صوتی <b>MP3</b> کنی 👇";
+
+  const chooseKeyboard = {
+    inline_keyboard: [
+      [
+        { text: lang === "en" ? "🎬 Best Quality (HD)" : "🎬 بهترین کیفیت (HD)", callback_data: "dl:best" }
+      ],
+      [
+        { text: lang === "en" ? "📹 Medium (720p)" : "📹 کیفیت متوسط (720p)", callback_data: "dl:720" },
+        { text: lang === "en" ? "📱 Compact (480p)" : "📱 کم‌حجم (480p)", callback_data: "dl:480" }
+      ],
+      [
+        { text: lang === "en" ? "🎧 Convert to Audio (MP3)" : "🎧 تبدیل به فایل صوتی (MP3)", callback_data: "dl:mp3" }
+      ]
+    ]
+  };
+
+  await tg(token, "sendMessage", {
     chat_id: chatId,
-    text: t.processing,
+    text: chooseText,
     parse_mode: "HTML",
-    reply_to_message_id: msg.message_id
+    reply_to_message_id: msg.message_id,
+    reply_markup: chooseKeyboard
   });
-
-  // ── حل لینک و ارسال مدیا ──
-  const isYt = /youtube\.com|youtu\.be/i.test(socialUrl);
-  const resolved = (audioOnly || (isYt && env.GH_PAT))
-    ? { ok: false, error: isYt ? "YouTube via GitHub Actions" : "MP3 mode" }
-    : await resolveMedia(socialUrl, env);
-
-  const dispatchToGithub = async () => {
-    if (!env.GH_PAT) return false;
-    if (waitMsg.result?.message_id) {
-      await tg(token, "editMessageText", {
-        chat_id: chatId,
-        message_id: waitMsg.result.message_id,
-        text: t.backupDownload,
-        parse_mode: "HTML"
-      }).catch(() => {});
-    }
-    const ghRes = await fetch("https://api.github.com/repos/saayedh/telegram-video-downloader-bot/dispatches", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${env.GH_PAT}`,
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "SnapiVidBot-Worker"
-      },
-      body: JSON.stringify({
-        event_type: "download",
-        client_payload: {
-          url: socialUrl,
-          chat_id: chatId,
-          message_id: waitMsg.result?.message_id || "",
-          audio_only: audioOnly ? "true" : "false"
-        }
-      })
-    });
-    if (ghRes.ok || ghRes.status === 204) {
-      await trackDownload(env, { user: msg.from, url: socialUrl, ok: true, via: "github", audioOnly }).catch(() => {});
-      return true;
-    }
-    return false;
-  };
-
-  if (!resolved.ok) {
-    if (await dispatchToGithub()) return;
-
-    await trackDownload(env, { user: msg.from, url: socialUrl, ok: false, via: "cloudflare", audioOnly, error: resolved.error }).catch(() => {});
-    await tg(token, "editMessageText", {
-      chat_id: chatId,
-      message_id: waitMsg.result?.message_id,
-      text: `${t.errorPrefix}\n${resolved.error}`,
-      parse_mode: "HTML"
-    });
-    return;
-  }
-
-  const botUsername = env.BOT_USERNAME ? `@${env.BOT_USERNAME.replace(/^@/, "")}` : "SnapiVidBot";
-  const caption = lang === "en"
-    ? `✅ <b>Downloaded via ${botUsername}</b>`
-    : `✅ <b>دانلود شده با ${botUsername}</b>`;
-  const keyboard = {
-    inline_keyboard: [[
-      { text: t.newDownloadBtn, url: `https://t.me/${(env.BOT_USERNAME || "").replace(/^@/, "")}` }
-    ]]
-  };
-
-  const sendResult = await sendMediaToTelegram(token, chatId, resolved, caption, keyboard);
-
-  if (!sendResult?.ok) {
-    // اگه ارسال مستقیم از Cloudflare شکست خورد، بفرست به GitHub Actions
-    if (await dispatchToGithub()) return;
-
-    await trackDownload(env, {
-      user: msg.from,
-      url: socialUrl,
-      ok: false,
-      via: "cloudflare",
-      audioOnly,
-      error: sendResult?.error || "Unknown"
-    }).catch(() => {});
-
-    await tg(token, "sendMessage", {
-      chat_id: chatId,
-      text: `${t.errorPrefix} ${sendResult?.error || "Unknown"}`,
-      parse_mode: "HTML"
-    });
-    return;
-  }
-
-  if (waitMsg.result?.message_id) {
-    await tg(token, "deleteMessage", {
-      chat_id: chatId,
-      message_id: waitMsg.result.message_id
-    }).catch(() => {});
-  }
-
-  await trackDownload(env, {
-    user: msg.from,
-    url: socialUrl,
-    ok: true,
-    via: "cloudflare",
-    audioOnly
-  }).catch(() => {});
 }
