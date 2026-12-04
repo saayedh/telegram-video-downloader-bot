@@ -3,6 +3,7 @@
  */
 
 import { extractSocialUrl, resolveMedia, sendMediaToTelegram } from "./resolver.js";
+import { trackUser, trackDownload, getSettings } from "./stats.js";
 
 /** ارسال درخواست به Bot API */
 async function tg(botToken, method, body) {
@@ -17,7 +18,9 @@ async function tg(botToken, method, body) {
 const TEXTS = {
   fa: {
     welcome: [
-      "🚀 <b>ربات دانلودر هوشمند | SnapiVidBot</b>",
+      "👋 <b>خوش اومدی به SnapiVidBot!</b>",
+      "",
+      "🎉 <b>این ربات ۱۰۰٪ رایگانه!</b> بدون نیاز به خرید اشتراک، هر چقدر می‌خوای سریع و راحت دانلود کن.",
       "",
       "📥 <b>پلتفرم‌های پشتیبانی‌شده:</b>",
       "• <b>اینستاگرام</b> — Reels، پست، استوری",
@@ -28,7 +31,7 @@ const TEXTS = {
       "🎧 <b>دانلود فقط صدا (MP3):</b>",
       "<code>/mp3 لینک_ویدیو</code>",
       "",
-      "💡 <b>کافیست لینک را بفرستید تا دانلود شود!</b>"
+      "💡 <b>کافیست لینک رو بفرستی تا دانلود بشه!</b>"
     ].join("\n"),
     invalidLink: "🔗 لطفاً یک لینک معتبر از اینستاگرام، یوتیوب، تیک‌تاک یا سایر پلتفرم‌ها ارسال کنید.\n\n🎧 برای دریافت فایل صوتی بنویسید:\n<code>/mp3 لینک</code>",
     processing: "⚡️ <i>در حال پردازش لینک...</i>",
@@ -45,7 +48,9 @@ const TEXTS = {
   },
   en: {
     welcome: [
-      "🚀 <b>Smart Video Downloader | SnapiVidBot</b>",
+      "👋 <b>Welcome to SnapiVidBot!</b>",
+      "",
+      "🎉 <b>100% Free!</b> No subscription needed — download as much as you want fast & easily.",
       "",
       "📥 <b>Supported Platforms:</b>",
       "• <b>Instagram</b> — Reels, Posts, Stories",
@@ -85,8 +90,7 @@ async function sendWelcome(botToken, chatId, env, lang = "fa", editMessageId = n
   const nextLang = lang === "fa" ? "en" : "fa";
 
   const buttons = [
-    [{ text: t.langBtn, callback_data: `lang_${nextLang}` }],
-    [{ text: t.vipBtn, callback_data: `buy_vip_${lang}` }]
+    [{ text: t.langBtn, callback_data: `lang_${nextLang}` }]
   ];
 
   if (env.CHANNEL_USERNAME) {
@@ -186,6 +190,18 @@ export async function handleUpdate(update, env) {
   const lang = detectLang(msg.from);
   const t = TEXTS[lang];
 
+  // ── ثبت آمار کاربر و دریافت تنظیمات زنده از KV ──
+  await trackUser(env, msg.from).catch(() => {});
+  const settings = await getSettings(env).catch(() => ({ sponsorChannel: env.SPONSOR_CHANNEL || "", maintenance: false }));
+
+  if (settings.maintenance && !text.startsWith("/status")) {
+    await tg(token, "sendMessage", {
+      chat_id: chatId,
+      text: settings.maintenanceMsg || "🛠 ربات موقتاً در حال بروزرسانی است."
+    });
+    return;
+  }
+
   // ── پرداخت موفق Stars ──
   if (msg.successful_payment) {
     await tg(token, "sendMessage", {
@@ -245,11 +261,12 @@ export async function handleUpdate(update, env) {
     return;
   }
 
-  // ── چک عضویت اسپانسر ──
-  if (env.SPONSOR_CHANNEL) {
-    const joined = await checkMembership(token, userId, env.SPONSOR_CHANNEL);
+  // ── چک عضویت اسپانسر (تنظیم زنده از پنل) ──
+  const activeSponsor = settings.sponsorChannel;
+  if (activeSponsor) {
+    const joined = await checkMembership(token, userId, activeSponsor);
     if (!joined) {
-      const ch = env.SPONSOR_CHANNEL.replace(/^@/, "");
+      const ch = activeSponsor.replace(/^@/, "");
       await tg(token, "sendMessage", {
         chat_id: chatId,
         text: t.needJoin(ch),
@@ -257,8 +274,7 @@ export async function handleUpdate(update, env) {
         reply_markup: {
           inline_keyboard: [
             [{ text: t.channelBtn, url: `https://t.me/${ch}` }],
-            [{ text: "✅ Joined / عضو شدم", callback_data: "check_joined" }],
-            [{ text: t.vipBtn, callback_data: `buy_vip_${lang}` }]
+            [{ text: "✅ Joined / عضو شدم", callback_data: "check_joined" }]
           ]
         }
       });
@@ -275,36 +291,49 @@ export async function handleUpdate(update, env) {
   });
 
   // ── حل لینک و ارسال مدیا ──
-  const resolved = audioOnly ? { ok: false, error: "MP3 mode" } : await resolveMedia(socialUrl, env);
+  const isYt = /youtube\.com|youtu\.be/i.test(socialUrl);
+  const resolved = (audioOnly || (isYt && env.GH_PAT))
+    ? { ok: false, error: isYt ? "YouTube via GitHub Actions" : "MP3 mode" }
+    : await resolveMedia(socialUrl, env);
 
-  if (!resolved.ok) {
-    if (env.GH_PAT) {
+  const dispatchToGithub = async () => {
+    if (!env.GH_PAT) return false;
+    if (waitMsg.result?.message_id) {
       await tg(token, "editMessageText", {
         chat_id: chatId,
-        message_id: waitMsg.result?.message_id,
+        message_id: waitMsg.result.message_id,
         text: t.backupDownload,
         parse_mode: "HTML"
-      });
-      const ghRes = await fetch("https://api.github.com/repos/saayedh/telegram-video-downloader-bot/dispatches", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${env.GH_PAT}`,
-          "Accept": "application/vnd.github+json",
-          "User-Agent": "SnapiVidBot-Worker"
-        },
-        body: JSON.stringify({
-          event_type: "download",
-          client_payload: {
-            url: socialUrl,
-            chat_id: chatId,
-            message_id: waitMsg.result?.message_id || "",
-            audio_only: audioOnly ? "true" : "false"
-          }
-        })
-      });
-      if (ghRes.ok || ghRes.status === 204) return;
+      }).catch(() => {});
     }
+    const ghRes = await fetch("https://api.github.com/repos/saayedh/telegram-video-downloader-bot/dispatches", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${env.GH_PAT}`,
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "SnapiVidBot-Worker"
+      },
+      body: JSON.stringify({
+        event_type: "download",
+        client_payload: {
+          url: socialUrl,
+          chat_id: chatId,
+          message_id: waitMsg.result?.message_id || "",
+          audio_only: audioOnly ? "true" : "false"
+        }
+      })
+    });
+    if (ghRes.ok || ghRes.status === 204) {
+      await trackDownload(env, { user: msg.from, url: socialUrl, ok: true, via: "github", audioOnly }).catch(() => {});
+      return true;
+    }
+    return false;
+  };
 
+  if (!resolved.ok) {
+    if (await dispatchToGithub()) return;
+
+    await trackDownload(env, { user: msg.from, url: socialUrl, ok: false, via: "cloudflare", audioOnly, error: resolved.error }).catch(() => {});
     await tg(token, "editMessageText", {
       chat_id: chatId,
       message_id: waitMsg.result?.message_id,
@@ -312,13 +341,6 @@ export async function handleUpdate(update, env) {
       parse_mode: "HTML"
     });
     return;
-  }
-
-  if (waitMsg.result?.message_id) {
-    await tg(token, "deleteMessage", {
-      chat_id: chatId,
-      message_id: waitMsg.result.message_id
-    }).catch(() => {});
   }
 
   const botUsername = env.BOT_USERNAME ? `@${env.BOT_USERNAME.replace(/^@/, "")}` : "SnapiVidBot";
@@ -334,10 +356,38 @@ export async function handleUpdate(update, env) {
   const sendResult = await sendMediaToTelegram(token, chatId, resolved, caption, keyboard);
 
   if (!sendResult?.ok) {
+    // اگه ارسال مستقیم از Cloudflare شکست خورد، بفرست به GitHub Actions
+    if (await dispatchToGithub()) return;
+
+    await trackDownload(env, {
+      user: msg.from,
+      url: socialUrl,
+      ok: false,
+      via: "cloudflare",
+      audioOnly,
+      error: sendResult?.error || "Unknown"
+    }).catch(() => {});
+
     await tg(token, "sendMessage", {
       chat_id: chatId,
       text: `${t.errorPrefix} ${sendResult?.error || "Unknown"}`,
       parse_mode: "HTML"
     });
+    return;
   }
+
+  if (waitMsg.result?.message_id) {
+    await tg(token, "deleteMessage", {
+      chat_id: chatId,
+      message_id: waitMsg.result.message_id
+    }).catch(() => {});
+  }
+
+  await trackDownload(env, {
+    user: msg.from,
+    url: socialUrl,
+    ok: true,
+    via: "cloudflare",
+    audioOnly
+  }).catch(() => {});
 }

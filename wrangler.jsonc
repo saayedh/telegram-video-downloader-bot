@@ -4,11 +4,14 @@
   "main": "worker.js",
   "compatibility_date": "2026-11-30",
   "observability": { "enabled": true },
+  "kv_namespaces": [
+    { "binding": "KV", "id": "ed804a1e5a704a72b656ecc75631165a" }
+  ],
   "vars": {
     "BOT_USERNAME": "SnapiVidBot",
-    "SPONSOR_CHANNEL": "",
+    "SPONSOR_CHANNEL": "@ainews113",
     "VIP_STARS_PRICE": "50",
-    "CHANNEL_USERNAME": "",
+    "CHANNEL_USERNAME": "@ainews113",
     "COBALT_API_URL": "https://api.cobalt.tools/"
   }
 }

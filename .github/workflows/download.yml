@@ -23,8 +23,12 @@ jobs:
         run: |
           mkdir -p /tmp/dl
 
+          # پشتیبانی بهتر از YouTube Shorts و جلوگیری از بلاک کلاینت وب
+          YT_ARGS="--extractor-args youtube:player_client=android,ios,web"
+
           if [ "$AUDIO_ONLY" = "true" ]; then
             if ! yt-dlp \
+              $YT_ARGS \
               --no-playlist \
               -x --audio-format mp3 --audio-quality 0 \
               --max-filesize 49M \
@@ -42,18 +46,29 @@ jobs:
               -F "audio=@${FILE}" \
               -F "caption=🎧 @SnapiVidBot" > /dev/null
           else
-            # تلاش ۱: کیفیت تا 720p زیر 49MB، در غیر این صورت کاهش خودکار به 480p / 360p
+            # سازگار با ویدیوهای عمودی (YouTube Shorts با height تا 1920) و افقی، کدک H.264/MP4 برای پخش روان در تلگرام
             if ! yt-dlp \
+              $YT_ARGS \
               --no-playlist \
-              -f "bestvideo[height<=720][filesize<45M]+bestaudio[filesize<10M]/best[height<=720][filesize<49M]/best[height<=480][filesize<49M]/best[height<=360][filesize<49M]/best[filesize<49M]/best" \
+              -f "bestvideo[vcodec^=avc1][height<=1280]+bestaudio[ext=m4a]/bestvideo[height<=1280][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best" \
               --merge-output-format mp4 \
               --max-filesize 49M \
               -o "/tmp/dl/video.%(ext)s" \
               "$VIDEO_URL"; then
-              curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
-                -d chat_id="${CHAT_ID}" \
-                -d text="❌ Download failed or file exceeds 49MB Telegram limit. / دانلود ناموفق یا حجم بیشتر از ۴۹ مگابایت است."
-              exit 0
+              # تلاش دوم با کیفیت پایین‌تر (برای ویدیوهای سنگین‌تر از 49MB)
+              if ! yt-dlp \
+                $YT_ARGS \
+                --no-playlist \
+                -f "best[height<=720][filesize<49M]/best[height<=480]/worst[ext=mp4]/best" \
+                --merge-output-format mp4 \
+                --max-filesize 49M \
+                -o "/tmp/dl/video.%(ext)s" \
+                "$VIDEO_URL"; then
+                curl -s -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" \
+                  -d chat_id="${CHAT_ID}" \
+                  -d text="❌ Download failed or file exceeds 49MB Telegram limit. / دانلود ناموفق یا حجم بیشتر از ۴۹ مگابایت است."
+                exit 0
+              fi
             fi
 
             FILE=$(ls /tmp/dl/* | head -n1)
