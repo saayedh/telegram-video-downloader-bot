@@ -24,11 +24,11 @@ jobs:
         run: |
           mkdir -p /tmp/dl
 
-          # پشتیبانی از کوکی یوتیوب (برای رفع خطای Sign in to confirm you're not a bot)
-          YT_ARGS="--extractor-args youtube:player_client=android,ios,web"
+          # پشتیبانی از کوکی یوتیوب + JS Runtime (Node) و EJS برای حل امضای یوتیوب
+          YT_ARGS="--js-runtimes node --remote-components ejs:github"
           if [ -n "$YT_COOKIES" ]; then
             printf '%s\n' "$YT_COOKIES" > /tmp/cookies.txt
-            YT_ARGS="--cookies /tmp/cookies.txt"
+            YT_ARGS="$YT_ARGS --cookies /tmp/cookies.txt"
           fi
 
           if [ "$AUDIO_ONLY" = "true" ]; then
